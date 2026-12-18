@@ -29,13 +29,21 @@ export async function seed() {
     await q(`INSERT INTO districts(city_id,name_tg,name_ru) VALUES($1,'Ноҳияи Ҷалолиддини Балхӣ','район Джалолиддини Балхи')`, [c.id]);
   }
 
-  // Admin only from environment; never hardcoded.
-  const phone = process.env.ADMIN_PHONE, pass = process.env.ADMIN_PASSWORD;
+  // Admin only from environment; never hardcoded. The environment is the source of truth for
+  // the seeded account: a changed ADMIN_PASSWORD is applied on the next start and clears any lockout.
+  const norm = (v) => (v || '').trim().replace(/^["']|["']$/g, '');
+  const phone = norm(process.env.ADMIN_PHONE).replace(/[\s()-]/g, ''), pass = norm(process.env.ADMIN_PASSWORD);
   if (phone && pass) {
     if (pass.length < 10) console.warn('ADMIN_PASSWORD must be at least 10 characters; admin not seeded');
-    else if (!(await q('SELECT 1 FROM users WHERE role=\'admin\'')).rowCount) {
-      await q(`INSERT INTO users(name,phone,password_hash,role,admin_role) VALUES('Administrator',$1,$2,'admin','super_admin')`, [phone, await bcrypt.hash(pass, 12)]);
-      console.log('admin account created from environment');
+    else {
+      const ex = (await q('SELECT id, role, password_hash FROM users WHERE phone=$1', [phone])).rows[0];
+      if (!ex) {
+        await q(`INSERT INTO users(name,phone,password_hash,role,admin_role) VALUES('Administrator',$1,$2,'admin','super_admin')`, [phone, await bcrypt.hash(pass, 12)]);
+        console.log('admin account created from environment');
+      } else if (ex.role !== 'admin' || !(await bcrypt.compare(pass, ex.password_hash))) {
+        await q(`UPDATE users SET role='admin', admin_role=COALESCE(admin_role,'super_admin'), status='active', password_hash=$2, failed_logins=0, locked_until=NULL WHERE id=$1`, [ex.id, await bcrypt.hash(pass, 12)]);
+        console.log('admin account synced from environment');
+      }
     }
   } else if (!(await q('SELECT 1 FROM users WHERE role=\'admin\'')).rowCount) {
     console.warn('No admin exists: set ADMIN_PHONE and ADMIN_PASSWORD to create one.');

@@ -357,3 +357,18 @@ test('audit log records admin actions and logins without secrets; backup is rest
   assert.ok(tables.users.length >= 8); assert.ok(tables.orders.length === 2); assert.ok(tables.images[0].data.startsWith('\\x'));
   assert.ok((await call('GET', '/api/admin/audit?action=backup', null, S.admin)).body.logs.length >= 1);
 });
+
+test('admin login tolerates phone formatting; seed re-syncs a changed ADMIN_PASSWORD and clears lockout', async () => {
+  const ph = '+992900000099'; process.env.ADMIN_PHONE = ph; process.env.ADMIN_PASSWORD = 'AdminPass-12345';
+  const fmt = await call('POST', '/api/admin-auth/login', { phone: ph.slice(1).replace(/(\d{3})(\d{3})/, '$1 $2 '), password: process.env.ADMIN_PASSWORD });
+  assert.equal(fmt.status, 200);
+  await pool.query("UPDATE users SET locked_until=now()+interval '10 min' WHERE phone=$1", [ph]);
+  assert.equal((await call('POST', '/api/admin-auth/login', { phone: ph, password: process.env.ADMIN_PASSWORD })).status, 429);
+  const old = process.env.ADMIN_PASSWORD; process.env.ADMIN_PASSWORD = 'Rotated-Pass-98765';
+  await seed();
+  assert.equal((await call('POST', '/api/admin-auth/login', { phone: ph, password: old })).status, 401);
+  const ok = await call('POST', '/api/admin-auth/login', { phone: ph, password: process.env.ADMIN_PASSWORD });
+  assert.equal(ok.status, 200);
+  assert.equal((await call('GET', '/api/admin/dashboard', null, ok.body.token)).status, 200);
+  assert.equal(JSON.stringify(ok.body).includes('password_hash'), false);
+});

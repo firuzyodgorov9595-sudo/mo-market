@@ -11,6 +11,8 @@ const DUMMY = '$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidin
 // Dedicated admin sign-in. Generic errors, account lockout, 8h tokens, every attempt audited.
 r.post('/login', wrap(async (req, res) => {
   const b = validate(z.object({ phone: z.string().trim().max(20), password: z.string().max(100) }), req.body);
+  b.phone = b.phone.replace(/[\s()-]/g, '');
+  if (/^[0-9]{9,15}$/.test(b.phone)) b.phone = '+' + b.phone;
   const u = (await q('SELECT * FROM users WHERE phone=$1', [b.phone])).rows[0];
   const isAdmin = u && u.role === 'admin';
   if (isAdmin && u.locked_until && new Date(u.locked_until) > new Date()) {
