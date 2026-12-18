@@ -118,6 +118,7 @@ export function Profile() {
         <button className="btn sm ghost" onClick={async () => { try { await post('/auth/password', pw); setPw({ current: '', next: '' }); flash(t('ok')); } catch (e) { flash(e.message); } }}>{t('save')}</button></div>
       <div className="card"><h3>🔔 {t('notifications')}</h3>{notes.length === 0 && <p className="muted">{t('empty')}</p>}
         {notes.slice(0, 10).map((n) => <div key={n.id} className="note"><b>{n.title}</b> <span className="muted small">{n.body}</span></div>)}</div>
+      {user.role !== 'admin' && <Link className="btn ghost" to="/support">💬 {t('support')}</Link>}
       <button className="btn ghost" onClick={() => { logout(); nav('/'); }}>{t('logout')}</button>
     </div>
   );

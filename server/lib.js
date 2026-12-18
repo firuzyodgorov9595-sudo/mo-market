@@ -12,7 +12,7 @@ const secret = () => {
   }
   return s;
 };
-export const signToken = (u) => jwt.sign({ id: u.id, role: u.role }, secret(), { expiresIn: '7d' });
+export const signToken = (u, expiresIn = '7d') => jwt.sign({ id: u.id, role: u.role }, secret(), { expiresIn });
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -24,7 +24,7 @@ export const auth = (...roles) => wrap(async (req, _res, next) => {
   if (!h.startsWith('Bearer ')) throw new HttpError(401, 'auth_required');
   let p;
   try { p = jwt.verify(h.slice(7), secret()); } catch { throw new HttpError(401, 'invalid_token'); }
-  const { rows } = await q('SELECT id,name,phone,email,role,status,points,lang FROM users WHERE id=$1', [p.id]);
+  const { rows } = await q('SELECT id,name,phone,email,role,admin_role,status,points,lang FROM users WHERE id=$1', [p.id]);
   const u = rows[0];
   if (!u) throw new HttpError(401, 'invalid_token');
   if (u.status === 'blocked') throw new HttpError(403, 'account_blocked');
@@ -73,3 +73,39 @@ export function computeFinancials({ subtotal, promoDiscount = 0, deliveryFee, co
   };
 }
 export const finalPrice = (p) => round2(p.price * (1 - (p.discount_pct || 0) / 100));
+
+// ---------- admin permissions & audit ----------
+const ROLE_AREAS = {
+  operations: ['dashboard', 'users_read', 'users', 'stores', 'products', 'orders', 'orders_read', 'geo', 'marketing', 'couriers'],
+  finance: ['dashboard', 'users_read', 'orders_read', 'finance', 'commissions'],
+  support: ['dashboard', 'users_read', 'orders_read', 'support', 'notifications', 'loyalty'],
+};
+export const adminAreas = (u) => (u.admin_role === 'super_admin' ? ['*'] : ROLE_AREAS[u.admin_role] || []);
+export const can = (u, area) => { const a = adminAreas(u); return a.includes('*') || a.includes(area); };
+/** Require any one of the areas (super_admin passes everything). */
+export const need = (...areas) => (req, _res, next) => (areas.some((a) => can(req.user, a)) ? next() : next(new HttpError(403, 'forbidden_permission')));
+
+const SENSITIVE = /pass|token|secret|code|hash/i;
+const clean = (v, d = 0) => {
+  if (v == null || d > 3) return v;
+  if (typeof v === 'string') return v.slice(0, 200);
+  if (Array.isArray(v)) return v.slice(0, 20).map((x) => clean(x, d + 1));
+  if (typeof v === 'object') return Object.fromEntries(Object.entries(v).slice(0, 30).map(([k, x]) => [k, SENSITIVE.test(k) ? '[redacted]' : clean(x, d + 1)]));
+  return v;
+};
+export async function audit(req, action, entity, entityId, meta, actor) {
+  const a = actor || req.user || {};
+  try {
+    await q('INSERT INTO audit_logs(actor_id,actor_name,action,entity,entity_id,meta,ip) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [a.id || null, a.name || null, action, entity || null, entityId != null ? String(entityId) : null, meta ? JSON.stringify(clean(meta)) : null, req.ip]);
+  } catch (e) { console.error('audit failed', e.message); }
+}
+export const auditWrites = (req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', () => {
+    if (res.statusCode < 400 && req.user) {
+      const parts = req.originalUrl.split('?')[0].replace(/^\/api\/admin\//, '').split('/').filter(Boolean);
+      audit(req, `${req.method} /${parts.join('/')}`, parts[0], parts.find((x, i) => i > 0 && /^\d+$/.test(x)), req.body);
+    }
+  });
+  next();
+};

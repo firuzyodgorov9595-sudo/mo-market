@@ -16,6 +16,13 @@ const D = {
     welcome: 'Хуш омадед ба MO MARKET', tagline: 'Бозори маҳаллӣ дар Тоҷикистон', district: 'Ноҳия', order: 'Фармоиш', commission_pct: 'Комиссия %', fee: 'Интиқол', add_cart: 'Ба сабад', ads: 'Реклама',
     promote: 'Пешбарӣ', until: 'То', code: 'Код', value: 'Қимат', percent: 'Фоиз', fixed: 'Собит', title: 'Сарлавҳа', amount: 'Маблағ', city: 'Шаҳр', add_new: 'Илова', required_login: 'Аввал ворид шавед',
     no_online: 'Пардохти онлайн то пайвасти расмии Alif / Dushanbe City дастнорас аст.', stores_hint: 'Мағоза', demo_note: 'Ин мағозаи намоишӣ барои санҷиш аст, на заведенияи воқеӣ.', settle: 'Ҳисоб кардан', assign: 'Таъин',
+    dashboard: 'Дашборд', money: 'Пул', customers: 'Мизоҷон', sellers: 'Фурӯшандагон', couriers: 'Курйерҳо', support: 'Дастгирӣ', audit: 'Журнали амалҳо', system: 'Система', notify: 'Огоҳиномаҳо',
+    today: 'Имрӯз', month: 'Моҳ', all_time: 'Ҳама вақт', low_stock: 'Захираи кам', open_tickets: 'Муроҷиатҳои кушода', live: 'Зинда (ҳар 5 сония)', verified: 'Тасдиқшуда', verify: 'Тасдиқи ҳуввия',
+    payments: 'Пардохтҳо', balances: 'Баландии фурӯшандагон', settlements: 'Ҳисобкуниҳо', export_xlsx: 'Содир ба Excel', backup: 'Нусхаи эҳтиётӣ', backup_dl: 'Зеркашии нусхаи эҳтиётии база',
+    staff: 'Кормандони админ', admin_role: 'Нақш', audience: 'Гирандагон', body: 'Матн', reply: 'Ҷавоб', close: 'Бастан', reopen: 'Боз кардан', subject: 'Мавзӯъ', new_ticket: 'Муроҷиати нав', my_tickets: 'Муроҷиатҳои ман',
+    adjust: 'Тағйири холҳо', reason: 'Сабаб', search_users: 'Ҷустуҷӯи ном/телефон', secure_login: 'Воридшавии махфии администратор', claim_title: 'Тасдиқи моликият ва гирифтани нақши Super Admin', setup_code: 'Рамзи насби якдафъаина',
+    current_password: 'Пароли ҳозира', denied: 'Дастрасӣ нест', earned: 'Ба даст омад', paid: 'Пардохт шуд', balance: 'Мондаи қарз', note: 'Эзоҳ', provider: 'Провайдер', date: 'Сана', by: 'Аз ҷониби',
+    sales: 'Фурӯш', orders_cnt: 'Фармоишҳо', save_ok: 'Нигоҳ дошта шуд', create: 'Сохтан', store: 'Мағоза', active_deliveries: 'Фаъол', cash_due: 'Қарзи нақд', sent: 'Фиристода шуд', restore_hint: 'Барқарорсозӣ: npm run restore -- файл --yes'
   },
   ru: {
     home: 'Главная', cart: 'Корзина', favorites: 'Избранное', orders: 'Заказы', profile: 'Профиль', login: 'Войти', register: 'Регистрация', logout: 'Выйти',
@@ -34,6 +41,13 @@ const D = {
     welcome: 'Добро пожаловать в MO MARKET', tagline: 'Местный маркетплейс Таджикистана', district: 'Район', order: 'Заказ', commission_pct: 'Комиссия %', fee: 'Доставка', add_cart: 'В корзину', ads: 'Реклама',
     promote: 'Продвижение', until: 'До', code: 'Код', value: 'Значение', percent: 'Процент', fixed: 'Фикс.', title: 'Заголовок', amount: 'Сумма', city: 'Город', add_new: 'Добавить', required_login: 'Сначала войдите',
     no_online: 'Онлайн-оплата недоступна до официального подключения Alif / Dushanbe City.', stores_hint: 'Магазин', demo_note: 'Это демонстрационный магазин для тестирования, а не реальное заведение.', settle: 'Рассчитать', assign: 'Назначить',
+    dashboard: 'Дашборд', money: 'Финансы', customers: 'Клиенты', sellers: 'Продавцы', couriers: 'Курьеры', support: 'Поддержка', audit: 'Журнал действий', system: 'Система', notify: 'Уведомления',
+    today: 'Сегодня', month: 'Месяц', all_time: 'Всё время', low_stock: 'Мало на складе', open_tickets: 'Открытые обращения', live: 'Онлайн (каждые 5 сек)', verified: 'Проверен', verify: 'Верификация',
+    payments: 'Платежи', balances: 'Балансы продавцов', settlements: 'Расчёты', export_xlsx: 'Экспорт в Excel', backup: 'Резервная копия', backup_dl: 'Скачать резервную копию базы',
+    staff: 'Сотрудники админки', admin_role: 'Роль', audience: 'Получатели', body: 'Текст', reply: 'Ответить', close: 'Закрыть', reopen: 'Открыть', subject: 'Тема', new_ticket: 'Новое обращение', my_tickets: 'Мои обращения',
+    adjust: 'Изменить баллы', reason: 'Причина', search_users: 'Поиск по имени/телефону', secure_login: 'Защищённый вход администратора', claim_title: 'Подтверждение владения и получение роли Super Admin', setup_code: 'Одноразовый код установки',
+    current_password: 'Текущий пароль', denied: 'Нет доступа', earned: 'Заработано', paid: 'Выплачено', balance: 'Остаток к выплате', note: 'Примечание', provider: 'Провайдер', date: 'Дата', by: 'Кем',
+    sales: 'Продажи', orders_cnt: 'Заказы', save_ok: 'Сохранено', create: 'Создать', store: 'Магазин', active_deliveries: 'Активные', cash_due: 'Долг по наличным', sent: 'Отправлено', restore_hint: 'Восстановление: npm run restore -- файл --yes'
   },
 };
 export const getLang = () => localStorage.getItem('mo_lang') || 'tg';

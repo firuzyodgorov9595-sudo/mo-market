@@ -11,6 +11,7 @@ export async function setStatus(c, order, status) {
   await c.query(`UPDATE orders SET status=$1${extra} WHERE id=$2`, [status, order.id]);
   await c.query('INSERT INTO order_events(order_id,status) VALUES($1,$2)', [order.id, status]);
   await notify(c, order.customer_id, `Заказ #${order.id}: ${status}`, null);
+  if (status === 'delivered') await c.query("UPDATE payments SET status='collected',updated_at=now() WHERE order_id=$1 AND status='pending'", [order.id]);
   if (status === 'delivered') {
     const s = await getSettings();
     if (s.loyalty_enabled === 'true') {
@@ -26,6 +27,7 @@ export async function cancelOrder(c, order) {
   const items = (await c.query('SELECT product_id,qty FROM order_items WHERE order_id=$1', [order.id])).rows;
   for (const i of items) if (i.product_id) await c.query('UPDATE products SET stock=stock+$1 WHERE id=$2', [i.qty, i.product_id]);
   await c.query(`UPDATE orders SET status='cancelled' WHERE id=$1`, [order.id]);
+  await c.query("UPDATE payments SET status='void',updated_at=now() WHERE order_id=$1", [order.id]);
   await c.query(`INSERT INTO order_events(order_id,status) VALUES($1,'cancelled')`, [order.id]);
   await notify(c, order.customer_id, `Заказ #${order.id} отменён / бекор шуд`, null);
 }

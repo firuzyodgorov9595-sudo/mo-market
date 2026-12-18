@@ -34,7 +34,7 @@ export async function seed() {
   if (phone && pass) {
     if (pass.length < 10) console.warn('ADMIN_PASSWORD must be at least 10 characters; admin not seeded');
     else if (!(await q('SELECT 1 FROM users WHERE role=\'admin\'')).rowCount) {
-      await q(`INSERT INTO users(name,phone,password_hash,role) VALUES('Administrator',$1,$2,'admin')`, [phone, await bcrypt.hash(pass, 12)]);
+      await q(`INSERT INTO users(name,phone,password_hash,role,admin_role) VALUES('Administrator',$1,$2,'admin','super_admin')`, [phone, await bcrypt.hash(pass, 12)]);
       console.log('admin account created from environment');
     }
   } else if (!(await q('SELECT 1 FROM users WHERE role=\'admin\'')).rowCount) {

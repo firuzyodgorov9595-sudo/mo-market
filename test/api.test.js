@@ -1,10 +1,12 @@
 import { test, before, after } from 'node:test';
+import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/momarket_test';
 process.env.JWT_SECRET = 'test-secret';
 process.env.ADMIN_PHONE = '+992900000099';
 process.env.ADMIN_PASSWORD = 'AdminPass-12345';
+process.env.ADMIN_SETUP_CODE = 'setup-code-for-tests-0001';
 
 const { pool } = await import('../server/db.js');
 const { migrate } = await import('../server/migrate.js');
@@ -62,7 +64,8 @@ test('registration validates input and hashes passwords', async () => {
 });
 
 test('admin login works; role-based access is enforced', async () => {
-  const a = await call('POST', '/api/auth/login', { phone: process.env.ADMIN_PHONE, password: process.env.ADMIN_PASSWORD });
+  assert.equal((await call('POST', '/api/auth/login', { phone: process.env.ADMIN_PHONE, password: process.env.ADMIN_PASSWORD })).status, 401); // admins cannot use the public login
+  const a = await call('POST', '/api/admin-auth/login', { phone: process.env.ADMIN_PHONE, password: process.env.ADMIN_PASSWORD });
   assert.equal(a.status, 200); S.admin = a.body.token;
   assert.equal((await call('GET', '/api/admin/stats')).status, 401);
   assert.equal((await call('GET', '/api/admin/stats', null, S.cust)).status, 403);
@@ -199,4 +202,158 @@ test('pharmacy stays restricted until admin enables it; blocked users are locked
   await call('PATCH', '/api/admin/users/' + u.user.id, { status: 'blocked' }, S.admin);
   assert.equal((await call('GET', '/api/auth/me', null, u.token)).status, 403);
   assert.equal((await call('POST', '/api/auth/login', { phone: '+992906666666', password: 'secret-pass-1' })).status, 403);
+});
+
+// ================= Super admin dashboard =================
+const raw = async (path, token) => fetch(base + path, { headers: { authorization: 'Bearer ' + token } });
+
+test('staff admins get role-based permissions; super admin only for audit/backup/settings', async () => {
+  const mk = async (role, phone) => {
+    assert.equal((await call('POST', '/api/admin/admins', { name: role, phone, password: 'StaffPass-12345', admin_role: role }, S.admin)).status, 201);
+    return (await call('POST', '/api/admin-auth/login', { phone, password: 'StaffPass-12345' })).body.token;
+  };
+  S.fin = await mk('finance', '+992911000001'); S.sup = await mk('support', '+992911000002'); S.ops = await mk('operations', '+992911000003');
+  assert.equal((await call('POST', '/api/admin/admins', { name: 'x', phone: '+992911000009', password: 'StaffPass-12345' }, S.fin)).status, 403);
+  assert.equal((await call('GET', '/api/admin/reports/financial', null, S.fin)).status, 200);
+  assert.equal((await call('GET', '/api/admin/export/orders', null, S.fin)).status, 200);
+  assert.equal((await call('PATCH', '/api/admin/users/' + S.courierId, { status: 'blocked' }, S.fin)).status, 403);
+  assert.equal((await call('GET', '/api/admin/reports/financial', null, S.sup)).status, 403);
+  assert.equal((await call('GET', '/api/admin/support', null, S.sup)).status, 200);
+  assert.equal((await call('GET', '/api/admin/support', null, S.ops)).status, 403);
+  assert.equal((await call('PATCH', '/api/admin/stores/' + S.store.id, { commission_pct: 1 }, S.ops)).status, 403); // commissions need finance
+  assert.equal((await call('PATCH', '/api/admin/stores/' + S.store.id, { verified: true }, S.ops)).status, 200);
+  for (const t of [S.fin, S.sup, S.ops]) {
+    assert.equal((await call('GET', '/api/admin/audit', null, t)).status, 403);
+    assert.equal((await call('GET', '/api/admin/backup', null, t)).status, 403);
+    assert.equal((await call('PUT', '/api/admin/settings', { app_name: 'X' }, t)).status, 403);
+  }
+  assert.equal((await call('GET', '/api/admin/dashboard', null, S.cust)).status, 403);
+});
+
+test('admin login: lockout after repeated failures, generic errors, no customer tokens accepted', async () => {
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/api/admin-auth/login', { phone: '+992911000002', password: 'nope-nope-nope' })).status, 401);
+  assert.equal((await call('POST', '/api/admin-auth/login', { phone: '+992911000002', password: 'StaffPass-12345' })).status, 429);
+  assert.equal((await call('POST', '/api/admin-auth/login', { phone: '+992901111111', password: 'secret-pass-1' })).status, 401); // customer cannot use admin login
+  assert.equal((await call('POST', '/api/admin-auth/login', { phone: '+992000', password: 'x' })).status, 401);
+  await pool.query('UPDATE users SET locked_until=NULL, failed_logins=0'); // unlock for later tests
+  S.sup = (await call('POST', '/api/admin-auth/login', { phone: '+992911000002', password: 'StaffPass-12345' })).body.token;
+});
+
+test('claim-admin: needs sign-in, password, setup code, matching phone; works once per code', async () => {
+  const u = await call('POST', '/api/auth/register', { name: 'Owner', phone: '+992912345678', password: 'owner-pass-123' });
+  const t = u.body.token;
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: process.env.ADMIN_SETUP_CODE })).status, 401);
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: 'wrong-code-wrong-code' }, t)).status, 403);
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'bad-password', code: process.env.ADMIN_SETUP_CODE }, t)).status, 403);
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: process.env.ADMIN_SETUP_CODE }, t)).status, 403); // ADMIN_PHONE belongs to another account
+  assert.equal((await pool.query("SELECT role FROM users WHERE phone='+992912345678'")).rows[0].role, 'customer');
+  process.env.ADMIN_PHONE = '+992912345678';
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: process.env.ADMIN_SETUP_CODE }, t)).status, 200);
+  const l = await call('POST', '/api/admin-auth/login', { phone: '+992912345678', password: 'owner-pass-123' });
+  assert.equal(l.status, 200); assert.equal(l.body.user.admin_role, 'super_admin'); assert.deepEqual(l.body.user.areas, ['*']);
+  // code is single-use
+  const u2 = await call('POST', '/api/auth/register', { name: 'Second', phone: '+992912345679', password: 'owner-pass-123' });
+  process.env.ADMIN_PHONE = '+992912345679';
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: process.env.ADMIN_SETUP_CODE }, u2.body.token)).status, 409);
+  const orig = process.env.ADMIN_SETUP_CODE; delete process.env.ADMIN_SETUP_CODE;
+  assert.equal((await call('POST', '/api/admin-auth/claim', { password: 'owner-pass-123', code: orig }, u2.body.token)).status, 404); // feature off without code
+  process.env.ADMIN_SETUP_CODE = orig;
+});
+
+test('dashboard, customers/sellers detail, verification, couriers', async () => {
+  const d = (await call('GET', '/api/admin/dashboard?days=7', null, S.admin)).body;
+  assert.equal(d.all.orders, 1); assert.equal(d.all.commission, 81); assert.equal(d.series.length, 7);
+  assert.equal(d.status.delivered, 1); assert.equal(d.status.cancelled, 1);
+  assert.equal(d.all.profit, 83 - 50 - 162 + 0); // commission 81 + delivery margin 2 - expenses 50 - promo 162
+  const users = (await call('GET', '/api/admin/users?q=Customer', null, S.admin)).body.users;
+  assert.ok(users.length >= 1 && users.every((u) => /Customer/i.test(u.name)));
+  const det = (await call('GET', '/api/admin/users/' + users[0].id + '/detail', null, S.admin)).body;
+  assert.equal(det.orders.n, 2);
+  const st = (await call('GET', '/api/admin/stores', null, S.admin)).body.stores.find((x) => x.id === S.store.id);
+  assert.equal(st.verified, true);
+  const cs = (await call('GET', '/api/admin/couriers', null, S.admin)).body.couriers;
+  assert.equal(cs[0].deliveries, 1); assert.equal(cs[0].earnings, 8);
+});
+
+test('admin product management with photo upload, price, stock, category; pharmacy still locked', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const up = await fetch(base + '/api/upload', { method: 'POST', headers: { authorization: 'Bearer ' + S.admin, 'content-type': 'image/png' }, body: png });
+  assert.equal(up.status, 201); const img = (await up.json()).id;
+  const c = await call('POST', '/api/admin/products', { store_id: S.store.id, category_id: S.cat.electronics, name_tg: 'Наушники', name_ru: 'Наушники', price: 150, discount_pct: 20, stock: 7, image_id: img }, S.admin);
+  assert.equal(c.status, 201);
+  const e = await call('PATCH', `/api/admin/products/${c.body.product.id}/full`, { price: 200, stock: 4 }, S.admin);
+  assert.equal(e.body.product.price, 200); assert.equal(e.body.product.stock, 4); assert.equal(e.body.product.discount_pct, 20); assert.equal(e.body.product.image_id, img);
+  assert.equal((await call('POST', '/api/admin/products', { store_id: S.store.id, category_id: S.cat.pharmacy, name_tg: 'x', name_ru: 'x', price: 1, stock: 1 }, S.admin)).status, 403);
+  assert.equal((await call('POST', '/api/admin/products', { store_id: S.store.id, category_id: S.cat.electronics, name_tg: 'x', name_ru: 'x', price: -1, stock: 1 }, S.admin)).status, 400);
+  assert.equal((await call('GET', '/api/admin/products/full?q=Науш', null, S.admin)).body.products.length, 1);
+  assert.equal((await call('GET', '/api/products?q=Науш')).body.products[0].final_price, 160);
+});
+
+test('payment records, seller balances and settlement records', async () => {
+  const pays = (await call('GET', '/api/admin/payments', null, S.admin)).body;
+  assert.ok(pays.payments.every((p) => p.provider === 'cod'));
+  const by = Object.fromEntries(pays.summary.map((x) => [x.status, x]));
+  assert.equal(by.remitted.amount, 1468); assert.equal(by.void.n, 1);
+  const bal = (await call('GET', '/api/admin/balances', null, S.admin)).body.stores.find((x) => x.id === S.store.id);
+  assert.equal(bal.earned, 1539); assert.equal(bal.paid, 1539); assert.equal(bal.balance, 0);
+  const set = (await call('GET', '/api/admin/settlements', null, S.admin)).body.settlements;
+  assert.deepEqual(set.map((x) => x.kind).sort(), ['courier_cash', 'seller_payout']);
+  assert.equal(set.find((x) => x.kind === 'seller_payout').amount, 1539);
+  assert.equal(set.find((x) => x.kind === 'courier_cash').amount, 1468);
+});
+
+test('promotions: banners, promo edit, loyalty adjustments, notifications broadcast', async () => {
+  assert.equal((await call('POST', '/api/admin/banners', { title_tg: 'Тахфиф', title_ru: 'Скидки' }, S.admin)).status, 201);
+  assert.equal((await call('GET', '/api/meta')).body.banners.length, 1);
+  const cust = (await call('GET', '/api/auth/me', null, S.cust)).body.user;
+  const before = cust.points;
+  assert.equal((await call('POST', '/api/admin/loyalty/' + cust.id, { delta: 50, reason: 'bonus' }, S.sup)).body.points, before + 50);
+  assert.equal((await call('POST', '/api/admin/loyalty/' + cust.id, { delta: -100000 }, S.sup)).status, 400);
+  assert.equal((await call('POST', '/api/admin/loyalty/' + cust.id, { delta: 5 }, S.fin)).status, 403);
+  const n = await call('POST', '/api/admin/notifications', { audience: 'customers', title: 'Акция', body: 'Скидка 10%' }, S.sup);
+  assert.equal(n.status, 201); assert.ok(n.body.sent >= 3);
+  assert.ok((await call('GET', '/api/notifications', null, S.cust)).body.notifications.some((x) => x.title === 'Акция'));
+});
+
+test('customer support tickets: customer opens, staff replies, privacy enforced', async () => {
+  const t = await call('POST', '/api/support', { subject: 'Где мой заказ?', body: 'Прошу помочь', order_id: S.order.id }, S.cust);
+  assert.equal(t.status, 201); const id = t.body.ticket.id;
+  const other = (await call('POST', '/api/auth/login', { phone: '+992905555555', password: 'secret-pass-1' })).body.token;
+  assert.equal((await call('GET', '/api/support/' + id, null, other)).status, 404);
+  assert.equal((await call('GET', '/api/admin/support', null, S.sup)).body.tickets[0].id, id);
+  assert.equal((await call('POST', `/api/admin/support/${id}/reply`, { body: 'Заказ доставлен' }, S.sup)).status, 201);
+  const m = (await call('GET', '/api/support/' + id, null, S.cust)).body.messages;
+  assert.deepEqual(m.map((x) => x.from_staff), [false, true]);
+  assert.equal((await call('POST', `/api/admin/support/${id}/status`, { status: 'closed' }, S.sup)).status, 200);
+  assert.equal((await call('POST', '/api/support', { subject: 'abc', body: 'x', order_id: 999999 }, S.cust)).status, 400);
+});
+
+test('Excel export is a valid xlsx; formula injection neutralized', async () => {
+  await pool.query("UPDATE stores SET name='=cmd|evil' WHERE id=$1", [S.store.id]);
+  for (const type of ['orders', 'sellers', 'payments', 'settlements', 'products', 'daily']) {
+    const r = await raw('/api/admin/export/' + type, S.admin);
+    assert.equal(r.status, 200, type);
+    assert.match(r.headers.get('content-type'), /spreadsheetml/);
+    const buf = Buffer.from(await r.arrayBuffer()); assert.equal(buf.slice(0, 2).toString(), 'PK');
+    if (type === 'sellers') { const ExcelJS = (await import('exceljs')).default; const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf); const vals = []; wb.worksheets[0].eachRow((row) => row.eachCell((c) => vals.push(c.value))); assert.ok(vals.includes("'=cmd|evil")); assert.ok(!vals.includes('=cmd|evil')); }
+  }
+  assert.equal((await raw('/api/admin/export/nope', S.admin)).status, 404);
+  await pool.query("UPDATE stores SET name='Test Electronics' WHERE id=$1", [S.store.id]);
+});
+
+test('audit log records admin actions and logins without secrets; backup is restorable gzip', async () => {
+  const logs = (await call('GET', '/api/admin/audit', null, S.admin)).body.logs;
+  const actions = logs.map((l) => l.action);
+  assert.ok(actions.includes('admin_login')); assert.ok(actions.includes('admin_login_failed')); assert.ok(actions.includes('admin_claimed'));
+  assert.ok(actions.some((a) => a.startsWith('POST /admins')));
+  assert.ok(actions.some((a) => a.startsWith('PATCH /stores')));
+  const created = logs.find((l) => l.action === 'POST /admins');
+  assert.equal(created.meta.password, '[redacted]');
+  assert.ok(!JSON.stringify(logs).includes('StaffPass-12345'));
+  const r = await raw('/api/admin/backup', S.admin);
+  assert.equal(r.status, 200);
+  const text = zlib.gunzipSync(Buffer.from(await r.arrayBuffer())).toString().trim().split('\n').map((l) => JSON.parse(l));
+  const tables = Object.fromEntries(text.map((x) => [x.table, x.rows]));
+  assert.ok(tables.users.length >= 8); assert.ok(tables.orders.length === 2); assert.ok(tables.images[0].data.startsWith('\\x'));
+  assert.ok((await call('GET', '/api/admin/audit?action=backup', null, S.admin)).body.logs.length >= 1);
 });

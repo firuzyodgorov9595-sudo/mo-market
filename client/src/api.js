@@ -15,3 +15,9 @@ export async function uploadImage(file) {
   const res = await fetch('/api/upload', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': file.type || 'application/octet-stream' }, body: file });
   const d = await res.json(); if (!res.ok) throw new Error(d.error); return d;
 }
+export async function download(path, filename) {
+  const res = await fetch('/api' + path, { headers: { authorization: 'Bearer ' + token } });
+  if (!res.ok) { let d = null; try { d = await res.json(); } catch {} throw new Error(d?.error || 'error'); }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}

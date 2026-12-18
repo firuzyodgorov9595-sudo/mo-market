@@ -1,11 +1,25 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { q, tx } from '../db.js';
-import { z, validate, wrap, auth, HttpError, num, getSettings, notify } from '../lib.js';
+import { z, validate, wrap, auth, HttpError, num, getSettings, notify, need, can, auditWrites, audit } from '../lib.js';
 import { setStatus, cancelOrder, FLOW } from './orderflow.js';
+import adminx from './adminx.js';
 
 const r = Router();
-r.use(auth('admin'));
+r.use(auth('admin'), auditWrites);
+const byMethod = (read, write) => (req, res, next) => need(req.method === 'GET' ? read : write)(req, res, next);
+r.use('/stats', need('dashboard'));
+r.use('/users', byMethod('users_read', 'users'));
+r.use('/admins', need('super'));
+r.use('/stores', byMethod('stores', 'stores'));
+r.use('/products', need('products'));
+r.use('/orders', byMethod('orders_read', 'orders'));
+r.use('/settle', need('finance'));
+r.use('/categories', byMethod('stores', 'commissions'));
+r.use(['/geo', '/cities', '/districts'], need('geo'));
+r.use(['/banners', '/promos'], need('marketing'));
+r.use('/settings', byMethod('dashboard', 'super'));
+r.use(['/expenses', '/reports'], need('finance'));
 const pct = z.number().min(0).max(100).nullable();
 
 r.get('/stats', wrap(async (_req, res) => {
@@ -19,7 +33,8 @@ r.get('/stats', wrap(async (_req, res) => {
 // users
 r.get('/users', wrap(async (req, res) => {
   const role = req.query.role ? String(req.query.role) : null;
-  res.json({ users: (await q('SELECT id,name,phone,email,role,status,points,vehicle,created_at FROM users WHERE ($1::text IS NULL OR role=$1) ORDER BY id DESC LIMIT 300', [role])).rows });
+  const text = req.query.q ? '%' + String(req.query.q).slice(0, 40).replace(/[%_\\]/g, '') + '%' : null;
+  res.json({ users: (await q('SELECT id,name,phone,email,role,admin_role,status,points,vehicle,created_at FROM users WHERE ($1::text IS NULL OR role=$1) AND ($2::text IS NULL OR name ILIKE $2 OR phone ILIKE $2) ORDER BY id DESC LIMIT 300', [role, text])).rows });
 }));
 r.patch('/users/:id', wrap(async (req, res) => {
   const b = validate(z.object({ status: z.enum(['active', 'pending', 'blocked']) }), req.body);
@@ -29,9 +44,10 @@ r.patch('/users/:id', wrap(async (req, res) => {
   if (!rows[0]) throw new HttpError(404, 'not_found');
   res.json({ user: rows[0] });
 }));
+r.get('/admins', wrap(async (_req, res) => res.json({ admins: (await q(`SELECT id,name,phone,admin_role,status,last_login FROM users WHERE role='admin' ORDER BY id`)).rows })));
 r.post('/admins', wrap(async (req, res) => {
-  const b = validate(z.object({ name: z.string().min(2), phone: z.string().regex(/^\+?[0-9]{9,15}$/), password: z.string().min(10).max(100) }), req.body);
-  const { rows } = await q(`INSERT INTO users(name,phone,password_hash,role) VALUES($1,$2,$3,'admin') ON CONFLICT DO NOTHING RETURNING id`, [b.name, b.phone, await bcrypt.hash(b.password, 12)]);
+  const b = validate(z.object({ name: z.string().min(2), phone: z.string().regex(/^\+?[0-9]{9,15}$/), password: z.string().min(10).max(100), admin_role: z.enum(['super_admin', 'operations', 'finance', 'support']).default('support') }), req.body);
+  const { rows } = await q(`INSERT INTO users(name,phone,password_hash,role,admin_role) VALUES($1,$2,$3,'admin',$4) ON CONFLICT DO NOTHING RETURNING id`, [b.name, b.phone, await bcrypt.hash(b.password, 12), b.admin_role]);
   if (!rows[0]) throw new HttpError(409, 'phone_taken');
   res.status(201).json({ id: rows[0].id });
 }));
@@ -44,14 +60,16 @@ r.patch('/stores/:id', wrap(async (req, res) => {
   const b = validate(z.object({
     status: z.enum(['pending', 'approved', 'suspended', 'rejected']).optional(), commission_pct: pct.optional(),
     subscription_plan: z.string().max(40).nullable().optional(), subscription_until: z.string().date().nullable().optional(),
-    subscription_fee: z.number().min(0).optional(), promoted_until: z.string().date().nullable().optional(), promotion_fee: z.number().min(0).optional(),
+    verified: z.boolean().optional(), subscription_fee: z.number().min(0).optional(), promoted_until: z.string().date().nullable().optional(), promotion_fee: z.number().min(0).optional(),
   }), req.body);
   const id = num(req.params.id);
+  if (['commission_pct', 'subscription_plan', 'subscription_until', 'subscription_fee', 'promotion_fee', 'promoted_until'].some((k) => b[k] !== undefined) && !can(req.user, 'commissions')) throw new HttpError(403, 'forbidden_permission');
   const cur = (await q('SELECT * FROM stores WHERE id=$1', [id])).rows[0];
   if (!cur) throw new HttpError(404, 'not_found');
   const m = { ...cur }; for (const k of ['status', 'commission_pct', 'subscription_plan', 'subscription_until', 'promoted_until']) if (b[k] !== undefined) m[k] = b[k];
   const out = await tx(async (c) => {
     const u = (await c.query('UPDATE stores SET status=$1,commission_pct=$2,subscription_plan=$3,subscription_until=$4,promoted_until=$5 WHERE id=$6 RETURNING *', [m.status, m.commission_pct, m.subscription_plan, m.subscription_until, m.promoted_until, id])).rows[0];
+    if (b.verified !== undefined) await c.query('UPDATE stores SET verified=$1, verified_at=CASE WHEN $1 THEN now() END WHERE id=$2', [b.verified, id]);
     if (b.subscription_fee) await c.query(`INSERT INTO ad_revenue(store_id,kind,amount) VALUES($1,'subscription',$2)`, [id, b.subscription_fee]);
     if (b.promotion_fee) await c.query(`INSERT INTO ad_revenue(store_id,kind,amount) VALUES($1,'advertising',$2)`, [id, b.promotion_fee]);
     if (b.status && b.status !== cur.status) {
@@ -92,19 +110,32 @@ r.post('/orders/:id', wrap(async (req, res) => {
       if (b.courier_id !== null && !(await c.query(`SELECT 1 FROM users WHERE id=$1 AND role='courier' AND status='active'`, [b.courier_id])).rowCount) throw new HttpError(400, 'courier_invalid');
       await c.query('UPDATE orders SET courier_id=$1 WHERE id=$2', [b.courier_id, o.id]);
     }
-    if (b.cash_remitted !== undefined) await c.query('UPDATE orders SET cash_remitted=$1 WHERE id=$2 AND cash_collected', [b.cash_remitted, o.id]);
+    if (b.cash_remitted !== undefined) { await c.query('UPDATE orders SET cash_remitted=$1 WHERE id=$2 AND cash_collected', [b.cash_remitted, o.id]); await c.query("UPDATE payments SET status=$1,updated_at=now() WHERE order_id=$2 AND provider='cod' AND status IN ('collected','remitted')", [b.cash_remitted ? 'remitted' : 'collected', o.id]); }
     if (b.seller_settled !== undefined) await c.query(`UPDATE orders SET seller_settled=$1 WHERE id=$2 AND status='delivered'`, [b.seller_settled, o.id]);
     if (b.status && b.status !== o.status) await setStatus(c, o, b.status);
   });
   res.json({ ok: true });
 }));
 r.post('/settle/store/:id', wrap(async (req, res) => {
-  const { rowCount } = await q(`UPDATE orders SET seller_settled=true WHERE store_id=$1 AND status='delivered' AND NOT seller_settled`, [num(req.params.id)]);
-  res.json({ settled: rowCount });
+  const out = await tx(async (c) => {
+    const { rows } = await c.query(`UPDATE orders SET seller_settled=true WHERE store_id=$1 AND status='delivered' AND NOT seller_settled RETURNING seller_payout`, [num(req.params.id)]);
+    const amount = Math.round(rows.reduce((a, x) => a + x.seller_payout, 0) * 100) / 100;
+    if (rows.length) await c.query(`INSERT INTO settlements(kind,store_id,amount,orders_count,note,created_by) VALUES('seller_payout',$1,$2,$3,$4,$5)`, [num(req.params.id), amount, rows.length, req.body?.note || null, req.user.id]);
+    return { settled: rows.length, amount };
+  });
+  res.json(out);
 }));
 r.post('/settle/courier/:id', wrap(async (req, res) => {
-  const { rowCount } = await q(`UPDATE orders SET cash_remitted=true WHERE courier_id=$1 AND cash_collected AND NOT cash_remitted`, [num(req.params.id)]);
-  res.json({ settled: rowCount });
+  const out = await tx(async (c) => {
+    const { rows } = await c.query(`UPDATE orders SET cash_remitted=true WHERE courier_id=$1 AND cash_collected AND NOT cash_remitted RETURNING total`, [num(req.params.id)]);
+    const amount = Math.round(rows.reduce((a, x) => a + x.total, 0) * 100) / 100;
+    if (rows.length) {
+      await c.query(`INSERT INTO settlements(kind,courier_id,amount,orders_count,note,created_by) VALUES('courier_cash',$1,$2,$3,$4,$5)`, [num(req.params.id), amount, rows.length, req.body?.note || null, req.user.id]);
+      await c.query(`UPDATE payments SET status='remitted',updated_at=now() WHERE order_id IN (SELECT id FROM orders WHERE courier_id=$1 AND cash_remitted) AND provider='cod'`, [num(req.params.id)]);
+    }
+    return { settled: rows.length, amount };
+  });
+  res.json(out);
 }));
 
 // categories / commissions
@@ -169,7 +200,7 @@ r.patch('/promos/:id', wrap(async (req, res) => {
 
 // settings
 const SETTING_KEYS = ['default_commission_pct', 'base_delivery_fee', 'courier_share_pct', 'points_per_10_tjs', 'pharmacy_enabled', 'languages', 'default_lang', 'support_phone', 'app_name', 'loyalty_enabled'];
-r.get('/settings', wrap(async (_req, res) => res.json({ settings: await getSettings() })));
+r.get('/settings', wrap(async (_req, res) => res.json({ settings: Object.fromEntries(Object.entries(await getSettings()).filter(([k]) => !k.includes(':'))) })));
 r.put('/settings', wrap(async (req, res) => {
   const b = validate(z.record(z.string(), z.string().max(200)), req.body);
   for (const [k, v] of Object.entries(b)) {
@@ -178,7 +209,7 @@ r.put('/settings', wrap(async (req, res) => {
     if (['base_delivery_fee', 'points_per_10_tjs'].includes(k) && !(num(v, -1) >= 0)) throw new HttpError(400, 'validation: ' + k);
     await q('INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=$2', [k, v]);
   }
-  res.json({ settings: await getSettings() });
+  res.json({ settings: Object.fromEntries(Object.entries(await getSettings()).filter(([k]) => !k.includes(':'))) });
 }));
 
 // finance
@@ -212,4 +243,5 @@ r.get('/reports/couriers', wrap(async (_req, res) => {
   res.json({ couriers: (await q(`SELECT u.id,u.name, COUNT(o.id)::int AS deliveries, COALESCE(SUM(o.courier_earning),0)::float AS earnings,
     COALESCE(SUM(o.total) FILTER (WHERE NOT o.cash_remitted),0)::float AS cash_outstanding FROM users u LEFT JOIN orders o ON o.courier_id=u.id AND o.status='delivered' WHERE u.role='courier' GROUP BY u.id ORDER BY u.id`)).rows });
 }));
+r.use(adminx);
 export default r;

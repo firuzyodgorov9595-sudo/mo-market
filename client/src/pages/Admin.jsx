@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { post, patch, put, del, uploadImage } from '../api.js';
+import React, { useState, useEffect } from 'react';
+import { post, patch, put, del, uploadImage, download } from '../api.js';
 import { useApp } from '../ctx.jsx';
 import { money } from '../i18n.js';
 import { useLoad, Tabs, Stat, Table } from './ui.jsx';
+import { Dashboard, ProductsFull, Couriers, Payments, Notify, SupportAdmin, Audit, System, People, canDo } from './AdminMore.jsx';
 
 const useAct = () => { const { flash } = useApp(); return async (fn, after) => { try { await fn(); after && after(); } catch (e) { flash(e.message); } }; };
 const numOrNull = (v) => (v === '' || v == null ? null : Number(v));
@@ -17,6 +18,7 @@ function Finance() {
     <div className="stats"><Stat label={t('users')} value={s.customers} /><Stat label={t('stores')} value={`${s.stores} (+${s.pending_stores})`} /><Stat label={t('orders')} value={s.orders} /><Stat label={t('courier')} value={`+${s.pending_couriers}`} /></div>
     <div className="stats"><Stat label="GMV" value={money(f.gmv)} /><Stat label={t('commission')} value={money(f.commission)} /><Stat label={t('delivery') + ' (net)'} value={money(f.delivery_margin)} /><Stat label={t('ads')} value={money(f.ad_total)} />
       <Stat label={t('revenue')} value={money(f.revenue)} /><Stat label={t('expenses')} value={money(f.expenses)} /><Stat label={t('profit')} value={money(f.profit)} /><Stat label={t('outstanding') + ' 💵'} value={money(f.cash_outstanding)} /></div>
+    <div className="two">{['orders', 'daily'].map((x) => <button key={x} className="btn sm ghost" onClick={() => act(() => download('/admin/export/' + x, `mo-market-${x}.xlsx`))}>⬇ {t('export_xlsx')}: {x}</button>)}</div>
     <p className="muted small">{t('expenses')} = {money(f.other_expenses)} + {t('promo')} {money(f.promo_cost)}</p>
     <form className="card two" onSubmit={(ev) => { ev.preventDefault(); act(() => post('/admin/expenses', { title: e.title, amount: Number(e.amount) }), () => { setE({ title: '', amount: '' }); rf(); rex(); }); }}>
       <input placeholder={t('title')} value={e.title} onChange={(x) => setE({ ...e, title: x.target.value })} required /><input type="number" step="0.01" placeholder={t('amount')} value={e.amount} onChange={(x) => setE({ ...e, amount: x.target.value })} required /><button className="btn sm">{t('add')}</button></form>
@@ -39,7 +41,7 @@ function Stores() {
   return <div className="stack">{d?.stores?.map((s) => <div key={s.id} className="card stack">
     <div className="line"><b className="grow">{s.name} {s.is_demo && <span className="pill pending">{t('demo')}</span>}</b><span className={'pill ' + (s.status === 'approved' ? 'delivered' : 'pending')}>{s.status}</span></div>
     <div className="muted small">{s.owner_name} · {s.owner_phone} · {s.category}</div>
-    <div className="two">{s.status !== 'approved' && <button className="btn sm" onClick={() => upd(s, { status: 'approved' })}>{t('approve')}</button>}
+    <div className="two"><button className={'btn sm' + (s.verified ? '' : ' ghost')} onClick={() => upd(s, { verified: !s.verified })}>{s.verified ? '✓ ' : ''}{t('verify')}</button>{s.status !== 'approved' && <button className="btn sm" onClick={() => upd(s, { status: 'approved' })}>{t('approve')}</button>}
       {s.status === 'approved' && <button className="btn sm ghost" onClick={() => upd(s, { status: 'suspended' })}>{t('block')}</button>}
       {s.status === 'pending' && <button className="btn sm ghost" onClick={() => upd(s, { status: 'rejected' })}>✕</button>}</div>
     <div className="two"><label>{t('commission_pct')} (store)<input type="number" step="0.1" min="0" max="100" placeholder="—" defaultValue={s.commission_pct ?? ''} onChange={(e) => setEd({ ...ed, ['c' + s.id]: e.target.value })} /></label>
@@ -63,7 +65,8 @@ function Products() {
 const NEXT = { pending: 'accepted', accepted: 'preparing', preparing: 'ready', ready: 'on_the_way', on_the_way: 'delivered' };
 function Orders() {
   const { t } = useApp(); const act = useAct(); const [d, r] = useLoad('/admin/orders'); const [cs] = useLoad('/admin/users?role=courier');
-  return <div className="stack">{d?.orders?.map((o) => <div key={o.id} className="card stack">
+  useEffect(() => { const h = setInterval(r, 5000); return () => clearInterval(h); }, [r]);
+  return <div className="stack"><p className="muted small">● {t('live')}</p>{d?.orders?.map((o) => <div key={o.id} className="card stack">
     <div className="line"><b className="grow">#{o.id} · {o.store_name}</b><span className={'pill ' + o.status}>{t(o.status)}</span></div>
     <div className="small muted">{o.customer_name} · {money(o.total)} · {t('commission')} {o.commission_pct}% = {money(o.commission_amount)}</div>
     <div className="two"><select value={o.courier_id || ''} onChange={(e) => act(() => post('/admin/orders/' + o.id, { courier_id: e.target.value ? Number(e.target.value) : null }), r)}><option value="">— {t('courier')}</option>{cs?.users?.filter((c) => c.status === 'active').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
@@ -113,7 +116,12 @@ function Promos() {
 }
 
 export default function Admin() {
-  const { t } = useApp(); const [tab, setTab] = useState('finance');
-  const C = { finance: Finance, users: Users, stores: Stores, products: Products, orders: Orders, settings: Settings, geo: Geo, banners: Banners, promos: Promos }[tab];
-  return <div className="stack"><Tabs cur={tab} set={setTab} tabs={[['finance', t('finance')], ['users', t('users')], ['stores', t('stores')], ['products', t('products')], ['orders', t('orders')], ['settings', t('settings')], ['geo', t('geo')], ['banners', t('banners')], ['promos', t('promos')]]} /><C /></div>;
+  const { t, user } = useApp(); const [tab, setTab] = useState('dashboard');
+  const defs = [['dashboard', t('dashboard'), 'dashboard', Dashboard], ['customers', t('customers'), 'users_read', () => <People kind="customers" />], ['sellers', t('sellers'), 'users_read', () => <People kind="sellers" />],
+    ['stores', t('stores'), 'stores', Stores], ['products', t('products'), 'products', ProductsFull], ['couriers', t('couriers'), 'couriers', Couriers], ['orders', t('orders'), 'orders_read', Orders],
+    ['money', t('money'), 'finance', () => <><Payments /><div style={{ height: 12 }} /><Finance /></>], ['promos', t('promos'), 'marketing', () => <><Promos /><div style={{ height: 12 }} /><Banners /></>],
+    ['notify', t('notify'), 'notifications', Notify], ['support', t('support'), 'support', SupportAdmin], ['geo', t('geo'), 'geo', Geo], ['settings', t('settings'), 'commissions', Settings],
+    ['audit', t('audit'), 'super', Audit], ['system', t('system'), 'super', System]].filter((x) => canDo(user, x[2]));
+  const C = (defs.find((x) => x[0] === tab) || defs[0])[3];
+  return <div className="stack"><Tabs cur={tab} set={setTab} tabs={defs.map((x) => [x[0], x[1]])} /><C /></div>;
 }

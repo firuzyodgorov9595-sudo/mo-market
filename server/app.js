@@ -12,6 +12,7 @@ import customer from './routes/customer.js';
 import seller from './routes/seller.js';
 import courier from './routes/courier.js';
 import admin from './routes/admin.js';
+import adminAuth from './routes/adminAuth.js';
 
 export function createApp({ rateLimits = true } = {}) {
   const app = express();
@@ -45,9 +46,12 @@ export function createApp({ rateLimits = true } = {}) {
   if (rateLimits) {
     app.use('/api', rateLimit({ windowMs: 60_000, limit: 300 }));
     app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 20 }));
+    app.use('/api/admin-auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 10 }));
+    app.use('/api/admin-auth/claim', rateLimit({ windowMs: 60 * 60_000, limit: 10 }));
     app.use('/api/auth/register', rateLimit({ windowMs: 60 * 60_000, limit: 20 }));
   }
   app.use('/api/auth', authRoutes);
+  app.use('/api/admin-auth', adminAuth);
   app.use('/api/seller', seller);
   app.use('/api/courier', courier);
   app.use('/api/admin', admin);

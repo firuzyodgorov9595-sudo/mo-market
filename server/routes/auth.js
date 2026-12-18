@@ -37,6 +37,7 @@ r.post('/login', wrap(async (req, res) => {
   // constant-ish behavior: compare even when user missing
   const ok = await bcrypt.compare(b.password, u ? u.password_hash : '$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinv');
   if (!u || !ok) throw new HttpError(401, 'invalid_credentials');
+  if (u.role === 'admin') throw new HttpError(401, 'invalid_credentials'); // admins sign in only at /admin/login
   if (u.status === 'blocked') throw new HttpError(403, 'account_blocked');
   const { password_hash, ...user } = u;
   res.json({ token: signToken(u), user });

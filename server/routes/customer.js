@@ -8,7 +8,7 @@ const r = Router();
 // ---------- public catalog ----------
 const VISIBLE = `p.active AND s.status='approved' AND (NOT c.restricted OR (SELECT value FROM settings WHERE key='pharmacy_enabled')='true')`;
 const PRODUCT_SELECT = `SELECT p.id,p.store_id,p.category_id,p.name_tg,p.name_ru,p.desc_tg,p.desc_ru,p.price,p.discount_pct,p.stock,p.image_id,
-  ROUND(p.price*(1-p.discount_pct/100),2)::float AS final_price, s.name AS store_name, s.is_demo,
+  ROUND(p.price*(1-p.discount_pct/100),2)::float AS final_price, s.name AS store_name, s.is_demo, s.verified AS store_verified,
   (COALESCE(p.promoted_until,'1970-01-01')>=CURRENT_DATE) AS promoted,
   (SELECT ROUND(AVG(rating),1)::float FROM reviews WHERE product_id=p.id) AS rating,
   (SELECT COUNT(*)::int FROM reviews WHERE product_id=p.id) AS review_count
@@ -174,6 +174,7 @@ r.post('/checkout', auth('customer'), wrap(async (req, res) => {
         await c.query('UPDATE products SET stock=stock-$1 WHERE id=$2', [l.qty, l.id]);
       }
       await c.query(`INSERT INTO order_events(order_id,status) VALUES($1,'pending')`, [o.id]);
+      await c.query(`INSERT INTO payments(order_id,provider,status,amount) VALUES($1,'cod','pending',$2)`, [o.id, o.total]);
       const owner = (await c.query('SELECT owner_id FROM stores WHERE id=$1', [s.sid])).rows[0].owner_id;
       await notify(c, owner, 'Новый заказ / Фармоиши нав', `#${o.id}`);
       out.push(o);
@@ -225,4 +226,31 @@ r.get('/notifications', auth(), wrap(async (req, res) => {
   res.json({ notifications: (await q('SELECT * FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 50', [req.user.id])).rows });
 }));
 r.post('/notifications/read', auth(), wrap(async (req, res) => { await q('UPDATE notifications SET read=true WHERE user_id=$1', [req.user.id]); res.json({ ok: true }); }));
+
+// ---------- support tickets (any signed-in non-admin user) ----------
+const noAdmin = (req, _res, next) => (req.user.role === 'admin' ? next(new HttpError(403, 'forbidden')) : next());
+r.post('/support', auth(), noAdmin, wrap(async (req, res) => {
+  const b = validate(z.object({ subject: z.string().trim().min(3).max(150), body: z.string().trim().min(1).max(2000), order_id: z.number().int().optional() }), req.body);
+  const t = await tx(async (c) => {
+    if (b.order_id && !(await c.query('SELECT 1 FROM orders WHERE id=$1 AND customer_id=$2', [b.order_id, req.user.id])).rowCount) throw new HttpError(400, 'order_invalid');
+    const t = (await c.query('INSERT INTO support_tickets(user_id,order_id,subject) VALUES($1,$2,$3) RETURNING *', [req.user.id, b.order_id || null, b.subject])).rows[0];
+    await c.query('INSERT INTO support_messages(ticket_id,sender_id,body) VALUES($1,$2,$3)', [t.id, req.user.id, b.body]);
+    return t;
+  });
+  res.status(201).json({ ticket: t });
+}));
+r.get('/support', auth(), noAdmin, wrap(async (req, res) => res.json({ tickets: (await q('SELECT * FROM support_tickets WHERE user_id=$1 ORDER BY updated_at DESC', [req.user.id])).rows })));
+r.get('/support/:id', auth(), noAdmin, wrap(async (req, res) => {
+  const t = (await q('SELECT * FROM support_tickets WHERE id=$1 AND user_id=$2', [num(req.params.id), req.user.id])).rows[0];
+  if (!t) throw new HttpError(404, 'not_found');
+  res.json({ ticket: t, messages: (await q('SELECT id,from_staff,body,created_at FROM support_messages WHERE ticket_id=$1 ORDER BY id', [t.id])).rows });
+}));
+r.post('/support/:id/messages', auth(), noAdmin, wrap(async (req, res) => {
+  const b = validate(z.object({ body: z.string().trim().min(1).max(2000) }), req.body);
+  const t = (await q('SELECT * FROM support_tickets WHERE id=$1 AND user_id=$2', [num(req.params.id), req.user.id])).rows[0];
+  if (!t) throw new HttpError(404, 'not_found');
+  await q('INSERT INTO support_messages(ticket_id,sender_id,body) VALUES($1,$2,$3)', [t.id, req.user.id, b.body]);
+  await q(`UPDATE support_tickets SET status='open', updated_at=now() WHERE id=$1`, [t.id]);
+  res.status(201).json({ ok: true });
+}));
 export default r;
